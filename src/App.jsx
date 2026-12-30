@@ -6,16 +6,107 @@ const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8080'
 const API_URL = `${API_BASE_URL}/api/chargers`
 const AUTH_URL = `${API_BASE_URL}/api/auth`
 const CUSTOMER_AUTH_URL = `${API_BASE_URL}/api/customer-auth`
+const HOST_PROFILE_URL = `${API_BASE_URL}/api/host/profile`
+
+const CONNECTOR_OPTIONS = [
+  { code: 'TYPE_2_AC', label: 'Type 2 (AC)' },
+  { code: 'CCS2_DC', label: 'CCS2 (DC)' },
+  { code: 'CHADEMO', label: 'CHAdeMO' },
+  { code: 'GBT', label: 'GB/T' },
+  { code: 'BHARAT_AC_001', label: 'Bharat AC-001' },
+  { code: 'BHARAT_DC_001', label: 'Bharat DC-001' },
+  { code: 'OTHER', label: 'Other' },
+]
+
 const initialHostForm = {
   name: '',
   city: '',
   address: '',
   vehicleType: 'car',
+  powerOutputValue: '',
+  powerOutputUnit: 'KW',
+  connectorTypes: ['TYPE_2_AC'],
   pricePerHour: '',
+  available: true,
+}
+
+const resolveImageUrl = (path) => {
+  if (!path) return ''
+  return path.startsWith('http://') || path.startsWith('https://')
+    ? path
+    : `${API_BASE_URL}${path}`
+}
+
+const formatVehicleLabel = (type) => {
+  if (type === 'car') return 'Electric car'
+  if (type === 'both') return 'Electric car & bike'
+  return 'Electric bike / scooter'
+}
+
+const formatVehicleIcon = (type) => {
+  if (type === 'car') return '🚗'
+  if (type === 'both') return '⚡'
+  return '🛵'
+}
+
+const formatWhatsappHref = (mobile) =>
+  `https://wa.me/${String(mobile || '').replace(/\D/g, '')}`
+
+const validatePowerClient = (value, unit) => {
+  const num = Number(value)
+  if (!Number.isFinite(num) || num <= 0) {
+    return 'Charger output power must be a positive number.'
+  }
+  const kw = unit === 'W' ? num / 1000 : num
+  if (kw < 0.5 || kw > 350) {
+    return 'Charger output power must be between 0.5 kW (500 W) and 350 kW (350,000 W).'
+  }
+  return ''
+}
+
+const validatePhotoFilesClient = (files, existingCount = 0) => {
+  if (existingCount + files.length > 6) {
+    return 'You can upload up to 6 parking area photos per charger.'
+  }
+  for (const file of files) {
+    const type = String(file.type || '').toLowerCase()
+    if (!['image/jpeg', 'image/jpg', 'image/png', 'image/webp'].includes(type)) {
+      return `Unsupported file "${file.name}". Only JPEG, PNG, and WebP images are allowed.`
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      return `File "${file.name}" exceeds the 5 MB limit.`
+    }
+  }
+  return ''
+}
+
+const localDateString = (date) => {
+  const year = date.getFullYear()
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
+
+const parseCoordinate = (value) => {
+  if (value == null || value === '') return Number.NaN
+  const parsed = Number(value)
+  return Number.isFinite(parsed) ? parsed : Number.NaN
+}
+
+const getDefaultBookingSlot = () => {
+  const now = new Date()
+  const d = new Date(now.getTime() + 3600000)
+  d.setMinutes(0, 0, 0)
+  return {
+    today: localDateString(now),
+    date: localDateString(d),
+    time: `${String(d.getHours()).padStart(2, '0')}:00`,
+  }
 }
 
 function App() {
   const [vehicle, setVehicle] = useState('car')
+  const [connectorFilter, setConnectorFilter] = useState('')
   const [location, setLocation] = useState('')
   const [chargers, setChargers] = useState([])
   const [searchSubmitted, setSearchSubmitted] = useState(false)
@@ -23,6 +114,11 @@ function App() {
   const [searchError, setSearchError] = useState('')
   const [locationBusy, setLocationBusy] = useState(false)
   const [userCoordinates, setUserCoordinates] = useState(null)
+
+  const [detailCharger, setDetailCharger] = useState(null)
+  const [detailLoading, setDetailLoading] = useState(false)
+  const [detailError, setDetailError] = useState('')
+  const [activePhotoIndex, setActivePhotoIndex] = useState(0)
 
   const [showHostForm, setShowHostForm] = useState(false)
   const [showHostDashboard, setShowHostDashboard] = useState(false)
@@ -34,11 +130,28 @@ function App() {
   const [qrUploadMessages, setQrUploadMessages] = useState({})
 
   const [hostForm, setHostForm] = useState(initialHostForm)
+  const [hostPhotoPreviews, setHostPhotoPreviews] = useState([])
   const [hostCoordinates, setHostCoordinates] = useState(null)
   const [hostLocationBusy, setHostLocationBusy] = useState(false)
   const [hostLoading, setHostLoading] = useState(false)
   const [hostMessage, setHostMessage] = useState('')
   const [hostError, setHostError] = useState('')
+
+  const [hostProfile, setHostProfile] = useState(null)
+  const [profileForm, setProfileForm] = useState({ fullName: '', mobileNumber: '' })
+  const [profileEditing, setProfileEditing] = useState(false)
+  const [profileBusy, setProfileBusy] = useState(false)
+  const [profileMessage, setProfileMessage] = useState('')
+  const [profileError, setProfileError] = useState('')
+
+  const [editingChargerId, setEditingChargerId] = useState(null)
+  const [editForm, setEditForm] = useState(initialHostForm)
+  const [editCoordinates, setEditCoordinates] = useState(null)
+  const [editBusy, setEditBusy] = useState(false)
+  const [editMessage, setEditMessage] = useState('')
+  const [editError, setEditError] = useState('')
+  const [photoUploadBusyId, setPhotoUploadBusyId] = useState(null)
+  const [photoActionMessages, setPhotoActionMessages] = useState({})
 
   const [showAuthForm, setShowAuthForm] = useState(false)
   const [authMode, setAuthMode] = useState('login')
@@ -46,10 +159,15 @@ function App() {
   const [authLoading, setAuthLoading] = useState(false)
   const [authError, setAuthError] = useState('')
   const [authMessage, setAuthMessage] = useState('')
+  const [otpStep, setOtpStep] = useState(false)
+  const [otpCode, setOtpCode] = useState('')
+  const [otpCooldown, setOtpCooldown] = useState(0)
+  const [otpExpiryRemaining, setOtpExpiryRemaining] = useState(0)
 
   const [authForm, setAuthForm] = useState({
     fullName: '',
     email: '',
+    mobileNumber: '',
     password: '',
   })
 
@@ -74,7 +192,10 @@ function App() {
   })
 
   const [selectedCharger, setSelectedCharger] = useState(null)
-  const [bookingDate, setBookingDate] = useState(() => { const d = new Date(Date.now() + 3600000); d.setMinutes(0,0,0); return d.toISOString().slice(0,10) })
+  const [bookingDate, setBookingDate] = useState(() => getDefaultBookingSlot().date)
+  const [minBookingDate, setMinBookingDate] = useState(() => localDateString(new Date()))
+  const [currentYear] = useState(() => new Date().getFullYear())
+  const [bookingsLoadedAt, setBookingsLoadedAt] = useState(() => Date.now())
   const [bookingTime, setBookingTime] = useState('10:00')
   const [bookingDuration, setBookingDuration] = useState('1')
   const [bookingLoading, setBookingLoading] = useState(false)
@@ -110,16 +231,18 @@ function App() {
   const [demoPaymentMessage, setDemoPaymentMessage] = useState('')
 
   const signedInAccount = hostAccount || customerAccount
+  const activeToken = signedInAccount?.token || ''
+  const customerToken = customerAccount?.token || ''
 
-  const loadNotifications = async (account = signedInAccount) => {
-    if (!account?.token) {
+  const loadNotifications = async (token = activeToken) => {
+    if (!token) {
       setNotifications([])
       setUnreadNotificationCount(0)
       return
     }
     try {
       const response = await fetch(`${API_BASE_URL}/api/notifications`, {
-        headers: { Authorization: `Bearer ${account.token}` },
+        headers: { Authorization: `Bearer ${token}` },
       })
       if (!response.ok) throw new Error(`Unable to load notifications (${response.status}).`)
       const data = await response.json()
@@ -135,34 +258,51 @@ function App() {
   }
 
   useEffect(() => {
-    if (!signedInAccount?.token) {
-      setNotifications([])
-      setUnreadNotificationCount(0)
-      setShowNotifications(false)
-      setNotificationError('')
-      return
+    if (!activeToken) return
+    let cancelled = false
+    const syncNotifications = async () => {
+      try {
+        const response = await fetch(`${API_BASE_URL}/api/notifications`, {
+          headers: { Authorization: `Bearer ${activeToken}` },
+        })
+        if (!response.ok) throw new Error(`Unable to load notifications (${response.status}).`)
+        const data = await response.json()
+        if (cancelled) return
+        const unreadNotifications = (Array.isArray(data.notifications) ? data.notifications : [])
+          .filter((notification) => !notification.read)
+        setNotifications(unreadNotifications)
+        setUnreadNotificationCount(unreadNotifications.length)
+        setNotificationError('')
+      } catch (error) {
+        if (!cancelled) {
+          setNotificationError('Notifications need the backend notification API to be running. ' + (error.message || ''))
+        }
+      }
     }
-    loadNotifications(signedInAccount)
-    const timer = window.setInterval(() => loadNotifications(signedInAccount), 20000)
-    return () => window.clearInterval(timer)
-  }, [signedInAccount?.token])
+    void syncNotifications()
+    const timer = window.setInterval(() => void syncNotifications(), 20000)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [activeToken])
 
   const markNotificationRead = async (notificationId) => {
-    if (!signedInAccount?.token) return
+    if (!activeToken) return
     try {
       const response = await fetch(`${API_BASE_URL}/api/notifications/${notificationId}/read`, {
-        method: 'PATCH', headers: { Authorization: `Bearer ${signedInAccount.token}` },
+        method: 'PATCH', headers: { Authorization: `Bearer ${activeToken}` },
       })
       if (!response.ok) throw new Error(`Could not mark notification as read (${response.status}).`)
-      await loadNotifications(signedInAccount)
+      await loadNotifications(activeToken)
     } catch (error) { setNotificationError(error.message || 'Could not update notification.') }
   }
 
   const markAllNotificationsRead = async () => {
-    if (!signedInAccount?.token) return
+    if (!activeToken) return
     try {
       const response = await fetch(`${API_BASE_URL}/api/notifications/read-all`, {
-        method: 'PATCH', headers: { Authorization: `Bearer ${signedInAccount.token}` },
+        method: 'PATCH', headers: { Authorization: `Bearer ${activeToken}` },
       })
       if (!response.ok) throw new Error(`Could not mark notifications as read (${response.status}).`)
       // Clear the panel immediately after the server confirms the action.
@@ -179,13 +319,6 @@ function App() {
     setDemoPayments(next)
     localStorage.setItem('chargeshareDemoPayments', JSON.stringify(next))
     setDemoPaymentMessage(`Demo payment completed for booking #${booking.id}. This is a simulation only; the host must still verify the actual payment in the backend.`)
-  }
-
-  const localDateString = (date) => {
-    const year = date.getFullYear()
-    const month = String(date.getMonth() + 1).padStart(2, '0')
-    const day = String(date.getDate()).padStart(2, '0')
-    return `${year}-${month}-${day}`
   }
 
   const dateAtLocalTime = (dateString, timeString) =>
@@ -211,26 +344,30 @@ function App() {
       end: `${localDateString(end)}T00:00:00`,
     })
     let cancelled = false
-    setCalendarLoading(true)
-    setCalendarError('')
-    fetch(`${API_BASE_URL}/api/bookings/charger/${selectedCharger.id}/availability?${params}`, { headers: { Authorization: `Bearer ${customerAccount?.token || ''}` } })
-      .then(async (response) => {
+    const loadAvailability = async () => {
+      try {
+        const response = await fetch(
+          `${API_BASE_URL}/api/bookings/charger/${selectedCharger.id}/availability?${params}`,
+          { headers: { Authorization: `Bearer ${customerToken}` } }
+        )
         const data = await response.json().catch(() => ({}))
         if (!response.ok) throw new Error(data.error || `Availability could not be loaded (${response.status}).`)
-        return data
-      })
-      .then((data) => {
-        if (!cancelled) setCalendarBookings(Array.isArray(data) ? data : [])
-      })
-      .catch((error) => {
+        if (!cancelled) {
+          setCalendarBookings(Array.isArray(data) ? data : [])
+          setCalendarError('')
+        }
+      } catch (error) {
         if (!cancelled) {
           setCalendarBookings([])
           setCalendarError(error.message || 'Availability could not be loaded.')
         }
-      })
-      .finally(() => { if (!cancelled) setCalendarLoading(false) })
+      } finally {
+        if (!cancelled) setCalendarLoading(false)
+      }
+    }
+    void loadAvailability()
     return () => { cancelled = true }
-  }, [selectedCharger?.id, bookingDate, calendarView])
+  }, [selectedCharger?.id, bookingDate, calendarView, customerToken])
 
   const slotIsBusy = (dateString, timeString, durationHours = Number(bookingDuration || 1)) => {
     const slotStart = dateAtLocalTime(dateString, timeString)
@@ -240,12 +377,6 @@ function App() {
       const busyEnd = new Date(booking.endTime)
       return slotStart < busyEnd && slotEnd > busyStart
     })
-  }
-
-  const selectCalendarSlot = (dateString, timeString) => {
-    setBookingDate(dateString)
-    setBookingTime(timeString)
-    setBookingError('')
   }
 
 
@@ -362,6 +493,9 @@ function App() {
         city,
         vehicleType: vehicle,
       })
+      if (connectorFilter) {
+        params.set('connectorType', connectorFilter)
+      }
 
       const response = await fetch(
         `${API_URL}?${params.toString()}`
@@ -399,19 +533,19 @@ function App() {
         return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
       }
 
-      if (searchCoordinates && rankedChargers.some((charger) => Number.isFinite(Number(charger.latitude ?? charger.lat)) && Number.isFinite(Number(charger.longitude ?? charger.lng ?? charger.lon)))) {
+      if (searchCoordinates && rankedChargers.some((charger) => Number.isFinite(parseCoordinate(charger.latitude ?? charger.lat)) && Number.isFinite(parseCoordinate(charger.longitude ?? charger.lng ?? charger.lon)))) {
         rankedChargers.sort((a, b) => {
           const getDistance = (charger) => {
-            const lat = Number(charger.latitude ?? charger.lat)
-            const lon = Number(charger.longitude ?? charger.lng ?? charger.lon)
+            const lat = parseCoordinate(charger.latitude ?? charger.lat)
+            const lon = parseCoordinate(charger.longitude ?? charger.lng ?? charger.lon)
             if (!Number.isFinite(lat) || !Number.isFinite(lon)) return Number.POSITIVE_INFINITY
             return distanceKm(searchCoordinates.latitude, searchCoordinates.longitude, lat, lon)
           }
           return getDistance(a) - getDistance(b)
         })
         rankedChargers = rankedChargers.map((charger) => {
-          const lat = Number(charger.latitude ?? charger.lat)
-          const lon = Number(charger.longitude ?? charger.lng ?? charger.lon)
+          const lat = parseCoordinate(charger.latitude ?? charger.lat)
+          const lon = parseCoordinate(charger.longitude ?? charger.lng ?? charger.lon)
           return Number.isFinite(lat) && Number.isFinite(lon)
             ? { ...charger, distanceKm: distanceKm(searchCoordinates.latitude, searchCoordinates.longitude, lat, lon) }
             : charger
@@ -451,17 +585,66 @@ function App() {
   }
 
   // --------------------------------------------------
-  // OPEN AUTHENTICATION
+  // CHARGER DETAILS & PHOTO GALLERY
   // --------------------------------------------------
+
+  const openChargerDetails = async (charger) => {
+    setDetailCharger(charger)
+    setActivePhotoIndex(0)
+    setDetailError('')
+    setDetailLoading(true)
+    window.setTimeout(() => scrollTo('charger-details-panel'), 100)
+
+    try {
+      const headers = {}
+      const token = customerAccount?.token || hostAccount?.token
+      if (token) {
+        headers.Authorization = `Bearer ${token}`
+      }
+      const response = await fetch(`${API_URL}/${charger.id}`, { headers })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) {
+        throw new Error(data.error || data.message || `Could not load charger details (${response.status}).`)
+      }
+      setDetailCharger({
+        ...charger,
+        ...data,
+        averageChargerRating: charger.averageChargerRating ?? null,
+        reviewCount: charger.reviewCount ?? 0,
+      })
+    } catch (error) {
+      setDetailError(error.message || 'Unable to load latest charger details.')
+    } finally {
+      setDetailLoading(false)
+    }
+  }
+
+  // --------------------------------------------------
+  // OPEN AUTHENTICATION & OTP COUNTDOWN
+  // --------------------------------------------------
+
+  useEffect(() => {
+    if (!otpStep) return
+    const timer = window.setInterval(() => {
+      setOtpCooldown((prev) => (prev > 0 ? prev - 1 : 0))
+      setOtpExpiryRemaining((prev) => (prev > 0 ? prev - 1 : 0))
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [otpStep])
 
   const openAuth = (mode = 'login', role = 'host') => {
     setAuthMode(mode)
     setAuthRole(role)
     setAuthError('')
     setAuthMessage('')
+    setOtpStep(false)
+    setOtpCode('')
+    setOtpCooldown(0)
+    setOtpExpiryRemaining(0)
     setAuthForm({
       fullName: '',
       email: '',
+      mobileNumber: '',
       password: '',
     })
     setShowAuthForm(true)
@@ -481,10 +664,96 @@ function App() {
     setAuthMessage('')
   }
 
+  const completeAuthSuccess = (data) => {
+    if (!data.token) {
+      throw new Error(
+        'The server did not return an authentication token.'
+      )
+    }
+
+    if (authRole === 'customer') {
+      const account = {
+        customerId: data.customerId,
+        fullName: data.fullName,
+        email: data.email,
+        token: data.token,
+        role: 'CUSTOMER',
+      }
+
+      localStorage.removeItem('chargeshareHost')
+      setHostAccount(null)
+
+      localStorage.setItem(
+        'chargeshareCustomer',
+        JSON.stringify(account)
+      )
+
+      setCustomerAccount(account)
+
+      setShowHostForm(false)
+      setShowHostDashboard(false)
+      setHostChargers([])
+
+      setAuthMessage(
+        data.message || 'Customer sign-in successful.'
+      )
+    } else {
+      const account = {
+        hostId: data.hostId,
+        fullName: data.fullName,
+        email: data.email,
+        mobileNumber: data.mobileNumber || '',
+        token: data.token,
+        role: 'HOST',
+      }
+
+      localStorage.removeItem('chargeshareCustomer')
+      setCustomerAccount(null)
+
+      localStorage.setItem(
+        'chargeshareHost',
+        JSON.stringify(account)
+      )
+
+      setHostAccount(account)
+
+      setAuthMessage(
+        data.message || 'Host sign-in successful.'
+      )
+
+      if (authMode === 'signup') {
+        setHostMessage(
+          'Your host account is ready. You can now register a charger.'
+        )
+
+        setShowHostForm(true)
+
+        window.setTimeout(
+          () => scrollTo('host-registration'),
+          150
+        )
+      }
+    }
+
+    setShowAuthForm(false)
+    setOtpStep(false)
+    setOtpCode('')
+    setOtpCooldown(0)
+    setOtpExpiryRemaining(0)
+
+    setAuthForm({
+      fullName: '',
+      email: '',
+      mobileNumber: '',
+      password: '',
+    })
+  }
+
   // --------------------------------------------------
-  // CUSTOMER AND HOST SIGNUP / LOGIN
+  // CUSTOMER AND HOST SIGNUP / OTP LOGIN
   // --------------------------------------------------
 
+  
   const handleAuthSubmit = async (event) => {
     event.preventDefault()
 
@@ -492,31 +761,157 @@ function App() {
     setAuthError('')
     setAuthMessage('')
 
+    const baseUrl =
+      authRole === 'customer' ? CUSTOMER_AUTH_URL : AUTH_URL
+
+    const signupPayload =
+      authRole === 'host'
+        ? {
+            fullName: authForm.fullName.trim(),
+            email: authForm.email.trim(),
+            password: authForm.password,
+            mobileNumber: authForm.mobileNumber.trim(),
+          }
+        : {
+            fullName: authForm.fullName.trim(),
+            email: authForm.email.trim(),
+            password: authForm.password,
+          }
+
     try {
-      const payload =
-        authMode === 'signup'
+      if (authMode === 'signup' && !otpStep) {
+        const response = await fetch(`${baseUrl}/signup/otp/request`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(signupPayload),
+        })
+
+        const data = await response.json().catch(() => ({}))
+
+        if (!response.ok) {
+          throw new Error(data.message || data.error || data.detail || `Unable to send signup OTP (${response.status}).`)
+        }
+
+        setOtpStep(true)
+        setOtpCode('')
+        setOtpCooldown(Number(data.cooldownSeconds || 60))
+        setOtpExpiryRemaining(Number(data.expiresInSeconds || 300))
+        setAuthMessage(data.message || 'Signup verification code sent to your email.')
+        return
+      }
+
+      if (authMode === 'signup' && otpStep) {
+        const response = await fetch(`${baseUrl}/signup/otp/verify`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...signupPayload,
+            otp: otpCode.trim(),
+          }),
+        })
+
+        const data = await response.json().catch(() => ({}))
+
+        if (!response.ok) {
+          throw new Error(data.message || data.error || data.detail || `Signup verification failed (${response.status}).`)
+        }
+
+        completeAuthSuccess(data)
+        return
+      }
+
+      if (!otpStep) {
+        const response = await fetch(`${baseUrl}/otp/request`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: authForm.email.trim(),
+            password: authForm.password,
+          }),
+        })
+
+        const data = await response.json().catch(() => ({}))
+
+        if (!response.ok) {
+          throw new Error(data.message || data.error || data.detail || `Unable to send OTP (${response.status}).`)
+        }
+
+        setOtpStep(true)
+        setOtpCode('')
+        setOtpCooldown(Number(data.cooldownSeconds || 60))
+        setOtpExpiryRemaining(Number(data.expiresInSeconds || 300))
+        setAuthMessage(data.message || 'Verification code sent to your email.')
+        return
+      }
+
+      const verifyResponse = await fetch(`${baseUrl}/otp/verify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: authForm.email.trim(),
+          otp: otpCode.trim(),
+        }),
+      })
+
+      const verifyData = await verifyResponse.json().catch(() => ({}))
+
+      if (!verifyResponse.ok) {
+        throw new Error(verifyData.message || verifyData.error || verifyData.detail || `OTP verification failed (${verifyResponse.status}).`)
+      }
+
+      completeAuthSuccess(verifyData)
+    } catch (error) {
+      console.error(`${authRole} authentication failed:`, error)
+      setAuthError(error.message || 'Authentication failed. Please try again.')
+    } finally {
+      setAuthLoading(false)
+    }
+  }
+
+
+      // LOGIN: VERIFY OTP
+      
+
+  const handleResendOtp = async () => {
+    if (otpCooldown > 0 || authLoading) return
+
+    setAuthLoading(true)
+    setAuthError('')
+    setAuthMessage('')
+
+    const baseUrl =
+      authRole === 'customer'
+        ? CUSTOMER_AUTH_URL
+        : AUTH_URL
+
+    try {
+      const isSignup = authMode === 'signup'
+
+      const payload = isSignup
+        ? authRole === 'host'
           ? {
               fullName: authForm.fullName.trim(),
               email: authForm.email.trim(),
               password: authForm.password,
+              mobileNumber: authForm.mobileNumber.trim(),
             }
           : {
+              fullName: authForm.fullName.trim(),
               email: authForm.email.trim(),
               password: authForm.password,
             }
+        : {
+            email: authForm.email.trim(),
+            password: authForm.password,
+          }
 
-      const baseUrl =
-        authRole === 'customer'
-          ? CUSTOMER_AUTH_URL
-          : AUTH_URL
-
-      const endpoint = `${baseUrl}/${authMode}`
+      const endpoint = isSignup
+        ? `${baseUrl}/signup/otp/resend`
+        : `${baseUrl}/otp/resend`
 
       const response = await fetch(endpoint, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       })
 
@@ -524,100 +919,19 @@ function App() {
 
       if (!response.ok) {
         throw new Error(
-          data.message ||
+          data.error ||
+            data.message ||
             data.detail ||
-            `Authentication failed (${response.status}).`
+            `Could not resend OTP (${response.status}).`
         )
       }
 
-      if (!data.token) {
-        throw new Error(
-          'The server did not return an authentication token.'
-        )
-      }
-
-      // CUSTOMER ACCOUNT
-      if (authRole === 'customer') {
-        const account = {
-          customerId: data.customerId,
-          fullName: data.fullName,
-          email: data.email,
-          token: data.token,
-          role: 'CUSTOMER',
-        }
-
-        localStorage.removeItem('chargeshareHost')
-        setHostAccount(null)
-
-        localStorage.setItem(
-          'chargeshareCustomer',
-          JSON.stringify(account)
-        )
-
-        setCustomerAccount(account)
-
-        setShowHostForm(false)
-        setShowHostDashboard(false)
-        setHostChargers([])
-
-        setAuthMessage(
-          data.message || 'Customer sign-in successful.'
-        )
-      } else {
-        // HOST ACCOUNT
-        const account = {
-          hostId: data.hostId,
-          fullName: data.fullName,
-          email: data.email,
-          token: data.token,
-          role: 'HOST',
-        }
-
-        localStorage.removeItem('chargeshareCustomer')
-        setCustomerAccount(null)
-
-        localStorage.setItem(
-          'chargeshareHost',
-          JSON.stringify(account)
-        )
-
-        setHostAccount(account)
-
-        setAuthMessage(
-          data.message || 'Host sign-in successful.'
-        )
-
-        if (authMode === 'signup') {
-          setHostMessage(
-            'Your host account is ready. You can now register a charger.'
-          )
-
-          setShowHostForm(true)
-
-          window.setTimeout(
-            () => scrollTo('host-registration'),
-            150
-          )
-        }
-      }
-
-      setShowAuthForm(false)
-
-      setAuthForm({
-        fullName: '',
-        email: '',
-        password: '',
-      })
+      setOtpCooldown(Number(data.cooldownSeconds || 60))
+      setOtpExpiryRemaining(Number(data.expiresInSeconds || 300))
+      setOtpCode('')
+      setAuthMessage(data.message || 'A new verification code was sent to your email.')
     } catch (error) {
-      console.error(
-        `${authRole} authentication failed:`,
-        error
-      )
-
-      setAuthError(
-        error.message ||
-          'Unable to authenticate. Please try again.'
-      )
+      setAuthError(error.message || 'Unable to resend OTP.')
     } finally {
       setAuthLoading(false)
     }
@@ -633,12 +947,29 @@ function App() {
 
     setHostAccount(null)
     setCustomerAccount(null)
+    setHostProfile(null)
 
     setShowAuthForm(false)
+    setOtpStep(false)
+    setOtpCode('')
+    setOtpCooldown(0)
+    setOtpExpiryRemaining(0)
     setShowHostForm(false)
     setShowHostDashboard(false)
+    setShowCustomerBookings(false)
+    setEditingChargerId(null)
+    setDetailCharger(null)
 
     setHostChargers([])
+    setHostBookings([])
+    setCustomerBookings([])
+    setEarnings(null)
+    setSelectedCharger(null)
+    setNotifications([])
+    setUnreadNotificationCount(0)
+    setShowNotifications(false)
+    setNotificationError('')
+    setDemoPaymentMessage('')
     setHostMessage('')
     setHostError('')
     setDashboardError('')
@@ -650,16 +981,17 @@ function App() {
   // BOOKING SYSTEM
   const openBooking = (charger) => {
     if (!customerAccount?.token) { openAuth('login', 'customer'); return }
+    const defaultSlot = getDefaultBookingSlot()
     setSelectedCharger(charger); setBookingError(''); setBookingMessage('')
-    const d = new Date(Date.now() + 3600000); d.setMinutes(0,0,0)
-    setBookingDate(localDateString(d)); setBookingTime(`${String(d.getHours()).padStart(2,'0')}:00`)
-    setBookingDuration('1'); setCalendarView('week'); setCalendarBookings([]); setCalendarError(''); window.setTimeout(() => scrollTo('booking-section'), 120)
+    setMinBookingDate(defaultSlot.today)
+    setBookingDate(defaultSlot.date); setBookingTime(defaultSlot.time)
+    setBookingDuration('1'); setCalendarView('week'); setCalendarBookings([]); setCalendarLoading(true); setCalendarError(''); window.setTimeout(() => scrollTo('booking-section'), 120)
   }
 
   const handleCreateBooking = async (event) => {
     event.preventDefault()
     if (!customerAccount?.token || !selectedCharger) { openAuth('login', 'customer'); return }
-    if (slotIsBusy(bookingDate, bookingTime)) { setBookingError('This start time conflicts with an existing booking. Choose another green time slot.'); return }
+    if (slotIsBusy(bookingDate, bookingTime)) { setBookingError('This start time conflicts with an existing booking. Choose another available date or time.'); return }
     setBookingLoading(true); setBookingError(''); setBookingMessage('')
     try {
       const response = await fetch(`${API_BASE_URL}/api/bookings`, {
@@ -676,7 +1008,7 @@ function App() {
 
   const handleLoadCustomerBookings = async () => {
     if (!customerAccount?.token) { openAuth('login', 'customer'); return }
-    setShowCustomerBookings(true); setBookingHistoryLoading(true); setBookingHistoryError('')
+    setShowCustomerBookings(true); setBookingHistoryLoading(true); setBookingHistoryError(''); setBookingsLoadedAt(Date.now())
     try {
       const response = await fetch(`${API_BASE_URL}/api/bookings/customer`, { headers: { Authorization: `Bearer ${customerAccount.token}` } })
       const data = await response.json().catch(() => ({}))
@@ -876,8 +1208,72 @@ function App() {
     }
   }
 
-  // HOST DASHBOARD
+  // HOST PROFILE & DASHBOARD
   // --------------------------------------------------
+
+  const handleLoadHostProfile = async () => {
+    if (!hostAccount?.token) return
+    try {
+      const response = await fetch(HOST_PROFILE_URL, {
+        headers: { Authorization: `Bearer ${hostAccount.token}` },
+      })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) return
+      setHostProfile(data)
+      setProfileForm({
+        fullName: data.fullName || '',
+        mobileNumber: data.mobileNumber || '',
+      })
+      const updatedAccount = {
+        ...hostAccount,
+        fullName: data.fullName || hostAccount.fullName,
+        mobileNumber: data.mobileNumber || '',
+      }
+      localStorage.setItem('chargeshareHost', JSON.stringify(updatedAccount))
+      setHostAccount(updatedAccount)
+    } catch {
+      // Keep cached host account info if profile fetch fails.
+    }
+  }
+
+  const handleSaveHostProfile = async (event) => {
+    event.preventDefault()
+    if (!hostAccount?.token) return
+    setProfileBusy(true)
+    setProfileMessage('')
+    setProfileError('')
+    try {
+      const response = await fetch(HOST_PROFILE_URL, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${hostAccount.token}`,
+        },
+        body: JSON.stringify({
+          fullName: profileForm.fullName.trim(),
+          mobileNumber: profileForm.mobileNumber.trim(),
+        }),
+      })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) {
+        throw new Error(data.error || data.message || data.detail || `Profile update failed (${response.status}).`)
+      }
+      setHostProfile(data)
+      const updatedAccount = {
+        ...hostAccount,
+        fullName: data.fullName,
+        mobileNumber: data.mobileNumber || '',
+      }
+      localStorage.setItem('chargeshareHost', JSON.stringify(updatedAccount))
+      setHostAccount(updatedAccount)
+      setProfileMessage(data.message || 'Host profile updated successfully.')
+      setProfileEditing(false)
+    } catch (error) {
+      setProfileError(error.message || 'Unable to update host profile.')
+    } finally {
+      setProfileBusy(false)
+    }
+  }
 
   const handleLoadHostDashboard = async () => {
     if (!hostAccount?.token) {
@@ -903,7 +1299,11 @@ function App() {
       const data = await response.json()
 
       setHostChargers(data)
-      await Promise.all([handleLoadHostBookings(), handleLoadHostEarnings()])
+      await Promise.all([
+        handleLoadHostBookings(),
+        handleLoadHostEarnings(),
+        handleLoadHostProfile(),
+      ])
 
       window.setTimeout(
         () => scrollTo('host-dashboard'),
@@ -964,7 +1364,7 @@ function App() {
       })
       const data = await response.json().catch(() => ({}))
       if (!response.ok) {
-        throw new Error(data.message || data.detail || `QR upload failed (${response.status}).`)
+        throw new Error(data.error || data.message || data.detail || `QR upload failed (${response.status}).`)
       }
       setHostChargers((previous) => previous.map((charger) =>
         charger.id === chargerId
@@ -987,18 +1387,244 @@ function App() {
   }
 
   // --------------------------------------------------
-  // HOST FORM
+  // HOST PARKING PHOTOS UPLOAD & DELETE
+  // --------------------------------------------------
+
+  const handleHostPhotoSelect = (event) => {
+    const selected = Array.from(event.target.files || [])
+    if (selected.length === 0) return
+
+    const validationError = validatePhotoFilesClient(selected, hostPhotoPreviews.length)
+    if (validationError) {
+      setHostError(validationError)
+      event.target.value = ''
+      return
+    }
+
+    const nextPreviews = selected.map((file) => ({
+      file,
+      name: file.name,
+      previewUrl: URL.createObjectURL(file),
+    }))
+    setHostPhotoPreviews((previous) => [...previous, ...nextPreviews])
+    setHostError('')
+    event.target.value = ''
+  }
+
+  const handleRemoveHostPhotoPreview = (index) => {
+    setHostPhotoPreviews((previous) => {
+      const target = previous[index]
+      if (target?.previewUrl) {
+        URL.revokeObjectURL(target.previewUrl)
+      }
+      return previous.filter((_, idx) => idx !== index)
+    })
+  }
+
+  const handleUploadExistingChargerPhotos = async (chargerId, fileList, existingCount = 0) => {
+    const files = Array.from(fileList || [])
+    if (!hostAccount?.token || files.length === 0) return
+
+    const validationError = validatePhotoFilesClient(files, existingCount)
+    if (validationError) {
+      setPhotoActionMessages((prev) => ({ ...prev, [chargerId]: { error: validationError } }))
+      return
+    }
+
+    setPhotoUploadBusyId(chargerId)
+    setPhotoActionMessages((prev) => ({ ...prev, [chargerId]: {} }))
+    try {
+      const formData = new FormData()
+      files.forEach((file) => formData.append('files', file))
+
+      const response = await fetch(`${API_URL}/${chargerId}/photos`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${hostAccount.token}` },
+        body: formData,
+      })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) {
+        throw new Error(data.error || data.message || data.detail || `Photo upload failed (${response.status}).`)
+      }
+
+      setHostChargers((previous) => previous.map((charger) =>
+        charger.id === chargerId ? { ...charger, photos: data.photos || [] } : charger
+      ))
+      setPhotoActionMessages((prev) => ({
+        ...prev,
+        [chargerId]: { success: data.message || 'Parking photos uploaded successfully.' },
+      }))
+    } catch (error) {
+      setPhotoActionMessages((prev) => ({
+        ...prev,
+        [chargerId]: { error: error.message || 'Unable to upload parking photos.' },
+      }))
+    } finally {
+      setPhotoUploadBusyId(null)
+    }
+  }
+
+  const handleDeleteExistingChargerPhoto = async (chargerId, photoId) => {
+    if (!hostAccount?.token) return
+    setPhotoUploadBusyId(chargerId)
+    setPhotoActionMessages((prev) => ({ ...prev, [chargerId]: {} }))
+    try {
+      const response = await fetch(`${API_URL}/${chargerId}/photos/${photoId}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${hostAccount.token}` },
+      })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) {
+        throw new Error(data.error || data.message || data.detail || `Delete failed (${response.status}).`)
+      }
+      setHostChargers((previous) => previous.map((charger) =>
+        charger.id === chargerId ? { ...charger, photos: data.photos || [] } : charger
+      ))
+      setPhotoActionMessages((prev) => ({
+        ...prev,
+        [chargerId]: { success: data.message || 'Photo removed.' },
+      }))
+    } catch (error) {
+      setPhotoActionMessages((prev) => ({
+        ...prev,
+        [chargerId]: { error: error.message || 'Unable to remove photo.' },
+      }))
+    } finally {
+      setPhotoUploadBusyId(null)
+    }
+  }
+
+  // --------------------------------------------------
+  // EDIT EXISTING CHARGER
+  // --------------------------------------------------
+
+  const openEditCharger = (charger) => {
+    setEditingChargerId(charger.id)
+    setEditForm({
+      name: charger.name || '',
+      city: charger.city || '',
+      address: charger.address || '',
+      vehicleType: charger.vehicleType || 'car',
+      powerOutputValue: charger.powerOutputKw != null ? String(charger.powerOutputKw) : '',
+      powerOutputUnit: 'KW',
+      connectorTypes: Array.isArray(charger.connectorTypes) && charger.connectorTypes.length > 0
+        ? charger.connectorTypes
+        : ['TYPE_2_AC'],
+      pricePerHour: charger.pricePerHour != null ? String(charger.pricePerHour) : '',
+      available: charger.available !== false,
+    })
+    setEditCoordinates(
+      charger.latitude != null && charger.longitude != null
+        ? { latitude: charger.latitude, longitude: charger.longitude }
+        : null
+    )
+    setEditMessage('')
+    setEditError('')
+    window.setTimeout(() => scrollTo('edit-charger-section'), 100)
+  }
+
+  const handleEditFormChange = (event) => {
+    const { name, value, type, checked } = event.target
+    setEditForm((previous) => ({
+      ...previous,
+      [name]: type === 'checkbox' ? checked : value,
+    }))
+    setEditMessage('')
+    setEditError('')
+  }
+
+  const handleEditConnectorToggle = (code) => {
+    setEditForm((previous) => {
+      const exists = previous.connectorTypes.includes(code)
+      const next = exists
+        ? previous.connectorTypes.filter((item) => item !== code)
+        : [...previous.connectorTypes, code]
+      return { ...previous, connectorTypes: next }
+    })
+    setEditError('')
+  }
+
+  const handleUpdateCharger = async (event) => {
+    event.preventDefault()
+    if (!hostAccount?.token || !editingChargerId) return
+
+    const powerError = validatePowerClient(editForm.powerOutputValue, editForm.powerOutputUnit)
+    if (powerError) {
+      setEditError(powerError)
+      return
+    }
+    if (!editForm.connectorTypes || editForm.connectorTypes.length === 0) {
+      setEditError('Select at least one socket / connector type.')
+      return
+    }
+
+    setEditBusy(true)
+    setEditMessage('')
+    setEditError('')
+
+    try {
+      const payload = {
+        name: editForm.name.trim(),
+        city: editForm.city.trim(),
+        address: editForm.address.trim(),
+        vehicleType: editForm.vehicleType,
+        pricePerHour: Number(editForm.pricePerHour),
+        powerOutputValue: Number(editForm.powerOutputValue),
+        powerOutputUnit: editForm.powerOutputUnit,
+        connectorTypes: editForm.connectorTypes,
+        available: Boolean(editForm.available),
+        ...(editCoordinates ? { latitude: editCoordinates.latitude, longitude: editCoordinates.longitude } : {}),
+      }
+
+      const response = await fetch(`${API_URL}/${editingChargerId}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${hostAccount.token}`,
+        },
+        body: JSON.stringify(payload),
+      })
+
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) {
+        throw new Error(data.error || data.message || data.detail || `Update failed (${response.status}).`)
+      }
+
+      setHostChargers((previous) => previous.map((charger) =>
+        charger.id === editingChargerId ? { ...charger, ...data } : charger
+      ))
+      setEditMessage(`${data.name} updated successfully.`)
+    } catch (error) {
+      setEditError(error.message || 'Unable to update charger listing.')
+    } finally {
+      setEditBusy(false)
+    }
+  }
+
+  // --------------------------------------------------
+  // HOST FORM (CREATE CHARGER)
   // --------------------------------------------------
 
   const handleHostChange = (event) => {
-    const { name, value } = event.target
+    const { name, value, type, checked } = event.target
 
     setHostForm((previous) => ({
       ...previous,
-      [name]: value,
+      [name]: type === 'checkbox' ? checked : value,
     }))
 
     setHostMessage('')
+    setHostError('')
+  }
+
+  const handleHostConnectorToggle = (code) => {
+    setHostForm((previous) => {
+      const exists = previous.connectorTypes.includes(code)
+      const next = exists
+        ? previous.connectorTypes.filter((item) => item !== code)
+        : [...previous.connectorTypes, code]
+      return { ...previous, connectorTypes: next }
+    })
     setHostError('')
   }
 
@@ -1053,6 +1679,20 @@ function App() {
       return
     }
 
+    const powerValidationError = validatePowerClient(
+      hostForm.powerOutputValue,
+      hostForm.powerOutputUnit
+    )
+    if (powerValidationError) {
+      setHostError(powerValidationError)
+      return
+    }
+
+    if (!hostForm.connectorTypes || hostForm.connectorTypes.length === 0) {
+      setHostError('Select at least one socket / connector type.')
+      return
+    }
+
     setHostLoading(true)
     setHostMessage('')
     setHostError('')
@@ -1063,6 +1703,10 @@ function App() {
       address: hostForm.address.trim(),
       vehicleType: hostForm.vehicleType,
       pricePerHour: Number(hostForm.pricePerHour),
+      powerOutputValue: Number(hostForm.powerOutputValue),
+      powerOutputUnit: hostForm.powerOutputUnit,
+      connectorTypes: hostForm.connectorTypes,
+      available: Boolean(hostForm.available),
       ...(hostCoordinates ? { latitude: hostCoordinates.latitude, longitude: hostCoordinates.longitude } : {}),
     }
 
@@ -1082,6 +1726,10 @@ function App() {
         try {
           const data = await response.json()
 
+          if (data.error) {
+            message = data.error
+          }
+
           if (data.message) {
             message = data.message
           }
@@ -1098,8 +1746,30 @@ function App() {
 
       const savedCharger = await response.json()
 
+      let photoUploadNote = ''
+      if (hostPhotoPreviews.length > 0) {
+        const photoForm = new FormData()
+        hostPhotoPreviews.forEach((item) => photoForm.append('files', item.file))
+        const photoResponse = await fetch(`${API_URL}/${savedCharger.id}/photos`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${hostAccount.token}` },
+          body: photoForm,
+        })
+        const photoData = await photoResponse.json().catch(() => ({}))
+        if (!photoResponse.ok) {
+          photoUploadNote = ` Listing saved, but parking photo upload reported: ${photoData.error || photoData.message || photoResponse.status}`
+        } else {
+          photoUploadNote = ` ${hostPhotoPreviews.length} parking photo(s) uploaded.`
+        }
+      }
+
+      hostPhotoPreviews.forEach((item) => {
+        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl)
+      })
+      setHostPhotoPreviews([])
+
       setHostMessage(
-        `${savedCharger.name} was registered successfully and is listed as available.`
+        `${savedCharger.name} was registered successfully (${savedCharger.powerOutputKw} kW).${photoUploadNote}`
       )
 
       setHostForm(initialHostForm)
@@ -1468,6 +2138,8 @@ function App() {
                   }
                   onClick={() => {
                     setAuthRole('customer')
+                    setOtpStep(false)
+                    setOtpCode('')
                     setAuthError('')
                     setAuthMessage('')
                   }}
@@ -1484,6 +2156,8 @@ function App() {
                   }
                   onClick={() => {
                     setAuthRole('host')
+                    setOtpStep(false)
+                    setOtpCode('')
                     setAuthError('')
                     setAuthMessage('')
                   }}
@@ -1497,7 +2171,7 @@ function App() {
               className="host-form"
               onSubmit={handleAuthSubmit}
             >
-              {authMode === 'signup' && (
+              {authMode === 'signup' && !otpStep && (
                 <div className="form-field">
                   <label htmlFor="auth-full-name">
                     Full name
@@ -1516,48 +2190,138 @@ function App() {
                 </div>
               )}
 
-              <div className="form-field">
-                <label htmlFor="auth-email">
-                  Email address
-                </label>
+              {authMode === 'signup' && authRole === 'host' && !otpStep && (
+                <div className="form-field">
+                  <label htmlFor="auth-mobile">
+                    Mobile number (India +91)
+                  </label>
 
-                <input
-                  id="auth-email"
-                  name="email"
-                  type="email"
-                  value={authForm.email}
-                  onChange={handleAuthChange}
-                  placeholder="you@example.com"
-                  autoComplete="email"
-                  maxLength={255}
-                  required
-                />
-              </div>
+                  <input
+                    id="auth-mobile"
+                    name="mobileNumber"
+                    type="tel"
+                    value={authForm.mobileNumber}
+                    onChange={handleAuthChange}
+                    placeholder="+91 98765 43210"
+                    maxLength={20}
+                    autoComplete="tel"
+                    required
+                  />
+                </div>
+              )}
 
-              <div className="form-field">
-                <label htmlFor="auth-password">
-                  Password
-                </label>
+              {!otpStep && (
+                <>
+                  <div className="form-field">
+                    <label htmlFor="auth-email">
+                      Email address
+                    </label>
 
-                <input
-                  id="auth-password"
-                  name="password"
-                  type="password"
-                  value={authForm.password}
-                  onChange={handleAuthChange}
-                  placeholder="At least 8 characters"
-                  autoComplete={
-                    authMode === 'signup'
-                      ? 'new-password'
-                      : 'current-password'
-                  }
-                  minLength={
-                    authMode === 'signup' ? 8 : undefined
-                  }
-                  maxLength={72}
-                  required
-                />
-              </div>
+                    <input
+                      id="auth-email"
+                      name="email"
+                      type="email"
+                      value={authForm.email}
+                      onChange={handleAuthChange}
+                      placeholder="you@example.com"
+                      autoComplete="email"
+                      maxLength={255}
+                      required
+                    />
+                  </div>
+
+                  <div className="form-field">
+                    <label htmlFor="auth-password">
+                      Password
+                    </label>
+
+                    <input
+                      id="auth-password"
+                      name="password"
+                      type="password"
+                      value={authForm.password}
+                      onChange={handleAuthChange}
+                      placeholder="At least 8 characters"
+                      autoComplete={
+                        authMode === 'signup'
+                          ? 'new-password'
+                          : 'current-password'
+                      }
+                      minLength={
+                        authMode === 'signup' ? 8 : undefined
+                      }
+                      maxLength={72}
+                      required
+                    />
+                  </div>
+                </>
+              )}
+
+              {otpStep && (
+                <div className="otp-verification-box">
+                  <p className="otp-context-note">
+                    Enter the 6-digit verification code sent to <strong>{authForm.email.trim()}</strong>.
+                    {' '}Expires in{' '}
+                    <strong>
+                      {String(Math.floor(otpExpiryRemaining / 60)).padStart(2, '0')}:
+                      {String(otpExpiryRemaining % 60).padStart(2, '0')}
+                    </strong>.
+                  </p>
+
+                  <div className="form-field">
+                    <label htmlFor="auth-otp">
+                      6-digit Email OTP
+                    </label>
+
+                    <input
+                      id="auth-otp"
+                      name="otpCode"
+                      type="text"
+                      inputMode="numeric"
+                      pattern="[0-9]{6}"
+                      maxLength={6}
+                      value={otpCode}
+                      onChange={(event) => {
+                        setOtpCode(event.target.value.replace(/\D/g, '').slice(0, 6))
+                        setAuthError('')
+                      }}
+                      placeholder="Enter 6-digit code"
+                      autoComplete="one-time-code"
+                      required
+                    />
+                  </div>
+
+                  <div className="otp-actions-row">
+                    <button
+                      type="button"
+                      className="secondary-link"
+                      onClick={handleResendOtp}
+                      disabled={otpCooldown > 0 || authLoading}
+                    >
+                      {otpCooldown > 0
+                        ? `Resend OTP in ${otpCooldown}s`
+                        : '↻ Resend OTP'}
+                    </button>
+
+                    <button
+                      type="button"
+                      className="secondary-link"
+                      onClick={() => {
+                        setOtpStep(false)
+                        setOtpCode('')
+                        setOtpCooldown(0)
+                        setOtpExpiryRemaining(0)
+                        setAuthError('')
+                        setAuthMessage('')
+                      }}
+                    >
+                      {authMode === 'signup'
+                          ? '← Back to signup details'
+                          : '← Change email / password'}
+                    </button>
+                  </div>
+                </div>
+              )}
 
               <button
                 className="primary-btn"
@@ -1565,10 +2329,14 @@ function App() {
                 disabled={authLoading}
               >
                 {authLoading
-                  ? 'Please wait...'
-                  : authMode === 'signup'
-                    ? `Create ${authRole} account`
-                    : `Log in as ${authRole}`}
+  ? 'Please wait...'
+  : otpStep
+    ? authMode === 'signup'
+      ? 'Verify OTP & create account'
+      : 'Verify OTP & log in'
+    : authMode === 'signup'
+      ? `Send signup verification OTP (${authRole})`
+      : `Send verification OTP (${authRole})`}
 
                 {!authLoading && <span> →</span>}
               </button>
@@ -1597,6 +2365,10 @@ function App() {
                     setAuthMode(
                       authMode === 'signup' ? 'login' : 'signup'
                     )
+                    setOtpStep(false)
+                    setOtpCode('')
+                    setOtpCooldown(0)
+                    setOtpExpiryRemaining(0)
                     setAuthError('')
                     setAuthMessage('')
                   }}
@@ -1752,6 +2524,29 @@ function App() {
                 }}
                 required
               />
+
+              <label htmlFor="connector-filter" style={{ marginTop: '12px' }}>
+                Socket / connector type (optional)
+              </label>
+
+              <select
+                id="connector-filter"
+                className="location-input"
+                value={connectorFilter}
+                onChange={(event) => {
+                  setConnectorFilter(event.target.value)
+                  setSearchSubmitted(false)
+                  setChargers([])
+                  setSearchError('')
+                }}
+              >
+                <option value="">All socket / connector types</option>
+                {CONNECTOR_OPTIONS.map((opt) => (
+                  <option key={opt.code} value={opt.code}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
             </div>
 
             <div className="search-action-group" style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
@@ -1793,7 +2588,7 @@ function App() {
                 !searchError &&
                 chargers.length === 0 && (
                   <p>
-                    No available chargers found. Try another city or area.
+                    No available chargers found. Try another city, area, or connector filter.
                   </p>
                 )}
 
@@ -1803,15 +2598,26 @@ function App() {
                   <>
                     <p className="recommendation-explainer">Recommended order: top-rated chargers first, followed by good and average reviews. New listings remain visible after reviewed chargers.</p>
                     <div className="search-result-grid">
-                    {chargers.map((charger) => (
+                    {chargers.map((charger) => {
+                      const photos = Array.isArray(charger.photos) ? charger.photos : []
+                      const coverUrl = photos.length > 0 ? resolveImageUrl(photos[0].imageUrl) : ''
+                      const connectors = Array.isArray(charger.connectors) ? charger.connectors : []
+                      return (
                       <article
                         className="search-charger-card"
                         key={charger.id}
                       >
+                        <div className="card-photo-preview">
+                          {coverUrl ? (
+                            <img src={coverUrl} alt={`Parking area for ${charger.name}`} />
+                          ) : (
+                            <div className="card-photo-placeholder">No parking photo uploaded yet</div>
+                          )}
+                          <span className="photo-count-pill">📷 {photos.length}</span>
+                        </div>
+
                         <span className="result-vehicle">
-                          {charger.vehicleType === 'car'
-                            ? '🚗'
-                            : '🛵'}
+                          {formatVehicleIcon(charger.vehicleType)}
                         </span>
 
                         <h4>{charger.name}</h4>
@@ -1822,10 +2628,23 @@ function App() {
                         {Number.isFinite(charger.distanceKm) && <p className="charger-distance">📍 {charger.distanceKm.toFixed(1)} km away</p>}
 
                         <p>
-                          {charger.vehicleType === 'car'
-                            ? 'Electric car'
-                            : 'Electric bike / scooter'}
+                          {formatVehicleLabel(charger.vehicleType)}
                         </p>
+
+                        <div className="charger-specs-row">
+                          <span className="spec-pill power-pill">
+                            ⚡ {charger.powerOutputKw != null ? `${charger.powerOutputKw} kW output` : 'Power not specified'}
+                          </span>
+                          {connectors.length > 0 ? (
+                            connectors.map((c) => (
+                              <span key={c.code} className="spec-pill connector-pill">
+                                🔌 {c.label}
+                              </span>
+                            ))
+                          ) : (
+                            <span className="spec-pill muted-pill">Connector not specified</span>
+                          )}
+                        </div>
 
                         <div className="charger-review-summary" aria-label="Charger customer rating">
                           {charger.reviewCount > 0 ? (
@@ -1849,14 +2668,168 @@ function App() {
                         <span className="available-pill">
                           Available
                         </span>
-                        <button className="primary-btn" type="button" onClick={() => openBooking(charger)} style={{ marginTop: '14px', width: '100%' }}>Book this charger →</button>
+                        <div className="card-action-stack">
+                          <button className="secondary-link" type="button" onClick={() => openChargerDetails(charger)}>
+                            View details & photos ↗
+                          </button>
+                          <button className="primary-btn" type="button" onClick={() => openBooking(charger)} style={{ width: '100%' }}>Book this charger →</button>
+                        </div>
                       </article>
-                    ))}
+                      )
+                    })}
                     </div>
                   </>
                 )}
             </div>
           )}
+
+          {detailCharger && (() => {
+            const detailPhotos = Array.isArray(detailCharger.photos) ? detailCharger.photos : []
+            const safeIndex = detailPhotos.length > 0 ? Math.min(activePhotoIndex, detailPhotos.length - 1) : 0
+            const activePhoto = detailPhotos[safeIndex]
+            const detailConnectors = Array.isArray(detailCharger.connectors) ? detailCharger.connectors : []
+            return (
+              <section className="charger-details-panel" id="charger-details-panel" aria-label="Charger details">
+                <div className="charger-details-header">
+                  <div>
+                    <span className="section-tag">CHARGER DETAILS & PARKING INSPECTION</span>
+                    <h3>{detailCharger.name}</h3>
+                    <p>{detailCharger.address}, {detailCharger.city}</p>
+                  </div>
+                  <button type="button" className="secondary-link" onClick={() => setDetailCharger(null)}>
+                    ✕ Close details
+                  </button>
+                </div>
+
+                {detailLoading && <p role="status">Loading latest charger details…</p>}
+                {detailError && <p className="error-message" role="alert">{detailError}</p>}
+
+                <div className="charger-details-grid">
+                  <div className="charger-gallery-box">
+                    {detailPhotos.length > 0 && activePhoto ? (
+                      <>
+                        <div className="gallery-main-frame">
+                          <img src={resolveImageUrl(activePhoto.imageUrl)} alt={`Parking photo ${safeIndex + 1} for ${detailCharger.name}`} />
+                          {detailPhotos.length > 1 && (
+                            <div className="gallery-nav-controls">
+                              <button
+                                type="button"
+                                className="gallery-nav-btn"
+                                aria-label="Previous parking photo"
+                                onClick={() => setActivePhotoIndex((safeIndex - 1 + detailPhotos.length) % detailPhotos.length)}
+                              >
+                                ‹
+                              </button>
+                              <span className="gallery-counter">{safeIndex + 1} / {detailPhotos.length}</span>
+                              <button
+                                type="button"
+                                className="gallery-nav-btn"
+                                aria-label="Next parking photo"
+                                onClick={() => setActivePhotoIndex((safeIndex + 1) % detailPhotos.length)}
+                              >
+                                ›
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                        {detailPhotos.length > 1 && (
+                          <div className="gallery-thumbs">
+                            {detailPhotos.map((photo, idx) => (
+                              <button
+                                key={photo.id}
+                                type="button"
+                                className={`gallery-thumb-btn ${idx === safeIndex ? 'is-active' : ''}`}
+                                onClick={() => setActivePhotoIndex(idx)}
+                                aria-label={`View photo ${idx + 1}`}
+                              >
+                                <img src={resolveImageUrl(photo.imageUrl)} alt="" />
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <div className="gallery-empty-placeholder">
+                        <span>📷</span>
+                        <strong>No parking photographs available yet</strong>
+                        <p>The host has not uploaded photos of this charging spot yet.</p>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="charger-details-info">
+                    <div className="detail-spec-card">
+                      <span>HOURLY PRICE</span>
+                      <strong>₹{detailCharger.pricePerHour} / hour</strong>
+                    </div>
+                    <div className="detail-spec-card">
+                      <span>VEHICLE COMPATIBILITY</span>
+                      <strong>{formatVehicleLabel(detailCharger.vehicleType)}</strong>
+                    </div>
+                    <div className="detail-spec-card">
+                      <span>CHARGER OUTPUT POWER</span>
+                      <strong>
+                        {detailCharger.powerOutputKw != null
+                          ? `${detailCharger.powerOutputKw} kW (${Math.round(detailCharger.powerOutputKw * 1000).toLocaleString('en-IN')} W)`
+                          : 'Power output not specified'}
+                      </strong>
+                    </div>
+                    <div className="detail-spec-card">
+                      <span>SOCKET / CONNECTOR TYPES</span>
+                      {detailConnectors.length > 0 ? (
+                        <div className="charger-specs-row" style={{ marginTop: '6px' }}>
+                          {detailConnectors.map((c) => (
+                            <span key={c.code} className="spec-pill connector-pill">🔌 {c.label}</span>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="compatibility-warning">
+                          Connector type not specified on this listing. Confirm connector compatibility with the host before booking.
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="detail-contact-box">
+                      <h4>Host Contact</h4>
+                      {detailCharger.hostMobileNumber ? (
+                        <>
+                          <p>
+                            Host: <strong>{detailCharger.hostName || 'ChargeShare Host'}</strong> · {detailCharger.hostMobileNumber}
+                          </p>
+                          <div className="contact-action-row">
+                            <a className="primary-btn" href={`tel:${detailCharger.hostMobileNumber}`}>
+                              📞 Call Host
+                            </a>
+                            <a
+                              className="secondary-link whatsapp-link"
+                              href={formatWhatsappHref(detailCharger.hostMobileNumber)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              💬 WhatsApp Host
+                            </a>
+                          </div>
+                        </>
+                      ) : customerAccount?.token ? (
+                        <p className="footer-note">Host mobile number has not been added to this account yet.</p>
+                      ) : (
+                        <div className="contact-locked-note">
+                          <p>Host phone contact is protected and visible to signed-in customers.</p>
+                          <button type="button" className="secondary-link" onClick={() => openAuth('login', 'customer')}>
+                            Log in as customer to contact host →
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    <button className="primary-btn" type="button" onClick={() => openBooking(detailCharger)} style={{ width: '100%' }}>
+                      Book this charger →
+                    </button>
+                  </div>
+                </div>
+              </section>
+            )
+          })()}
         </section>
 
         {/* BOOKING FORM AND LIVE AVAILABILITY CALENDAR */}
@@ -1869,16 +2842,16 @@ function App() {
             <p style={{ margin: '0 0 16px', color: '#64748b', fontSize: '.92rem' }}>Select a date, start time, and duration. Existing bookings are checked before confirmation.</p>
             <div className="form-field">
               <label htmlFor="booking-date">Booking date</label>
-              <input id="booking-date" type="date" value={bookingDate} min={localDateString(new Date())} onChange={e => { setBookingDate(e.target.value); setBookingError('') }} required />
+              <input id="booking-date" type="date" value={bookingDate} min={minBookingDate} onChange={e => { setCalendarLoading(true); setCalendarError(''); setBookingDate(e.target.value); setBookingError('') }} required />
             </div>
             {calendarLoading && <p role="status">Checking existing bookings…</p>}
             {calendarError && <p className="error-message" role="alert">{calendarError} The server will perform the final availability check.</p>}
           </div>
 
           <form className="host-form" onSubmit={handleCreateBooking}>
-            <div className="form-field"><label htmlFor="booking-time">Selected start time</label><input id="booking-time" type="time" step="1800" value={bookingTime} onChange={e => setBookingTime(e.target.value)} required /></div>
-            <div className="form-field"><label htmlFor="booking-duration">Duration</label><select id="booking-duration" value={bookingDuration} onChange={e => setBookingDuration(e.target.value)} required>{Array.from({length:24},(_,i)=>i+1).map(h=><option key={h} value={h}>{h} hour{h>1?'s':''}</option>)}</select></div>
-            {slotIsBusy(bookingDate, bookingTime) && <p className="error-message" role="alert">This start time conflicts with an existing booking. Choose another green time slot.</p>}
+            <div className="form-field"><label htmlFor="booking-time">Selected start time</label><input id="booking-time" type="time" step="1800" value={bookingTime} onChange={e => { setBookingTime(e.target.value); setBookingError('') }} required /></div>
+            <div className="form-field"><label htmlFor="booking-duration">Duration</label><select id="booking-duration" value={bookingDuration} onChange={e => { setBookingDuration(e.target.value); setBookingError('') }} required>{Array.from({length:24},(_,i)=>i+1).map(h=><option key={h} value={h}>{h} hour{h>1?'s':''}</option>)}</select></div>
+            {slotIsBusy(bookingDate, bookingTime) && <p className="error-message" role="alert">This start time conflicts with an existing booking. Choose another available date or time.</p>}
             <div className="dashboard-notice"><span className="notice-icon">₹</span><div><strong>Estimated total: ₹{(Number(selectedCharger.pricePerHour)*Number(bookingDuration||1)).toFixed(2)}</strong><p>Requests are saved with status PENDING. The server performs the final overlap check when you confirm.</p></div></div>
             <button className="primary-btn" type="submit" disabled={bookingLoading || slotIsBusy(bookingDate, bookingTime)}>{bookingLoading?'Booking...':'Confirm booking →'}</button>
             {bookingError && <p className="error-message" role="alert">{bookingError}</p>}{bookingMessage && <p className="success-message" role="status">{bookingMessage}</p>}
@@ -1892,6 +2865,7 @@ function App() {
             <div className="dashboard-hero-bottom"><span>Bookings are stored in your ChargeShare database.</span><button className="dashboard-refresh" type="button" onClick={handleLoadCustomerBookings} disabled={bookingHistoryLoading}>{bookingHistoryLoading?'Refreshing...':'↻ Refresh'}</button></div></div>
           <div className="dashboard-body">
             {bookingHistoryError && <p className="error-message" role="alert">{bookingHistoryError}</p>}
+            {demoPaymentMessage && <p className="success-message" role="status">{demoPaymentMessage}</p>}
             {bookingHistoryLoading ? <p>Loading your bookings...</p> : customerBookings.length === 0 ? (
               <div className="dashboard-empty"><h3>No bookings yet</h3><p>Search for a charger and choose “Book this charger”.</p></div>
             ) : (
@@ -1902,16 +2876,34 @@ function App() {
                     : null
                   return (
                     <article className="search-charger-card" key={b.id}>
-                      <span className="result-vehicle">{b.vehicleType === 'car' ? '🚗' : '🛵'}</span>
+                      <span className="result-vehicle">{formatVehicleIcon(b.vehicleType)}</span>
                       <h4>{b.chargerName}</h4>
                       <p>{b.address}, {b.city}</p>
+                      {(b.powerOutputKw != null || (Array.isArray(b.connectors) && b.connectors.length > 0)) && (
+                        <div className="charger-specs-row">
+                          {b.powerOutputKw != null && (
+                            <span className="spec-pill power-pill">⚡ {b.powerOutputKw} kW</span>
+                          )}
+                          {(Array.isArray(b.connectors) ? b.connectors : []).map((c) => (
+                            <span key={c.code} className="spec-pill connector-pill">🔌 {c.label}</span>
+                          ))}
+                        </div>
+                      )}
                       <p>Start: {String(b.startTime || '').replace('T', ' ')}</p>
                       <p>End: {String(b.endTime || '').replace('T', ' ')}</p>
-                      <strong>Amount: ₹{Number(b.totalPrice).toFixed(2)}</strong>
+                      <strong>Amount: ₹{Number(b.totlPrice).toFixed(2)}</strong>
                       <p>Booking status: <strong>{b.status}</strong></p>
                       <p>Payment status: <strong>{b.paymentStatus || 'PENDING'}</strong></p>
+                      {b.hostMobileNumber && (
+                        <div className="booking-host-contact">
+                          <span>Host: <strong>{b.hostName || b.hostEmail}</strong> ({b.hostMobileNumber})</span>
+                          <div className="contact-action-row">
+                            <a className="secondary-link" href={`tel:${b.hostMobileNumber}`}>📞 Call Host</a>
+                            <a className="secondary-link whatsapp-link" href={formatWhatsappHref(b.hostMobileNumber)} target="_blank" rel="noopener noreferrer">💬 WhatsApp</a>
+                          </div>
+                        </div>
+                      )}
                       {demoPayments[`${customerAccount?.email || 'customer'}:${b.id}`] && <p className="demo-payment-status"><strong>Demo payment:</strong> completed locally · ₹{Number(demoPayments[`${customerAccount?.email || 'customer'}:${b.id}`].amount || 0).toFixed(2)}</p>}
-                      {demoPaymentMessage && <p className="success-message" role="status">{demoPaymentMessage}</p>}
                       {['PENDING', 'APPROVED'].includes(String(b.status || '').toUpperCase()) && String(b.paymentStatus || 'PENDING').toUpperCase() !== 'VERIFIED' && (
                         <button
                           className="secondary-link"
@@ -1940,7 +2932,7 @@ function App() {
                         </div>
                       )}
                       {(() => {
-                        const bookingEnded = b.endTime && new Date(b.endTime).getTime() < Date.now()
+                        const bookingEnded = b.endTime && new Date(b.endTime).getTime() < bookingsLoadedAt
                         const eligibleForReview = String(b.status || '').toUpperCase() === 'APPROVED' && String(b.paymentStatus || '').toUpperCase() === 'VERIFIED' && bookingEnded
                         const reviewForm = { chargerRating: 5, hostDisciplineRating: 5, comment: '', ...reviewForms[b.id] }
                         const reviewMessage = reviewMessages[b.id]
@@ -2242,7 +3234,7 @@ function App() {
                   <article className="earnings-stat earnings-completed"><span className="earnings-stat-icon">✓</span><span className="earnings-stat-label">Completed bookings</span><strong>{earningsLoading && !earnings ? '—' : Number(earnings?.completedBookings || 0)}</strong><small>Bookings whose end time has passed</small></article>
                 </div>
 
-                <div className="earnings-chart-heading"><div><h4>Monthly verified earnings</h4><p>{earnings?.year || new Date().getFullYear()} · INR</p></div></div>
+                <div className="earnings-chart-heading"><div><h4>Monthly verified earnings</h4><p>{earnings?.year || currentYear} · INR</p></div></div>
                 {earningsLoading && !earnings ? <p className="earnings-empty">Loading earnings data...</p> : (earnings?.monthlyEarnings || []).length === 0 ? <p className="earnings-empty">No monthly earnings data available yet.</p> : <div className="earnings-chart" role="img" aria-label="Monthly verified earnings bar chart">{earnings.monthlyEarnings.map((month) => {
                   const maxAmount = Math.max(1, ...earnings.monthlyEarnings.map((item) => Number(item.amount || 0)))
                   const amount = Number(month.amount || 0)
